@@ -32,7 +32,7 @@ export class CuePlayer {
   constructor() {
     this.ctx = null;
     this.pending = new Map(); // key -> { wall, nodes: [], timeout }
-    this.settings = { beeps: true, voice: true, volume: 0.8, soundMode: 'always' };
+    this.settings = { sound: true, beeps: true, voice: true, volume: 0.8, soundMode: 'always' };
     this.active = false;
     this.carrier = null; // silent looping <audio>, see silentWavUrl
   }
@@ -41,8 +41,13 @@ export class CuePlayer {
     return this.ctx?.state === 'running';
   }
 
+  get soundOn() {
+    return this.settings.sound !== false && (this.settings.beeps || this.settings.voice);
+  }
+
   configure(settings) {
     this.settings = { ...this.settings, ...settings };
+    if (!this.soundOn) this.#releaseAudio();
     this.#updateCarrier();
   }
 
@@ -58,7 +63,16 @@ export class CuePlayer {
   }
 
   get #wantsPlayback() {
-    return this.active && this.settings.soundMode === 'always' && (this.settings.beeps || this.settings.voice);
+    return this.soundOn && this.active && this.settings.soundMode === 'always';
+  }
+
+  #releaseAudio() {
+    this.cancelAll();
+    if (this.carrier && !this.carrier.paused) this.carrier.pause();
+    if (this.ctx?.state === 'running') this.ctx.suspend().catch(() => {});
+    if (navigator.audioSession) {
+      try { navigator.audioSession.type = 'ambient'; } catch { /* unsupported */ }
+    }
   }
 
   #updateCarrier() {
@@ -86,6 +100,7 @@ export class CuePlayer {
 
   /** Call from a tap handler. Does nothing once audio is ready, so taps don't re-claim audio. */
   unlock() {
+    if (!this.soundOn) return;
     this.#updateCarrier();
     if (this.unlocked) return;
     if (!this.ctx) {
@@ -110,6 +125,10 @@ export class CuePlayer {
 
   /** Make the pending set match `cues`: schedule new ones, cancel ones no longer wanted. */
   sync(cues) {
+    if (!this.soundOn) {
+      this.cancelAll();
+      return;
+    }
     const now = Date.now();
     const wanted = new Set(cues.map((c) => c.key));
     for (const [key, h] of this.pending) {
@@ -133,6 +152,7 @@ export class CuePlayer {
   }
 
   test() {
+    if (!this.soundOn) return;
     this.unlock();
     const now = Date.now();
     this.#schedule({ kind: 'start', phase: 'work', wall: now + 50, text: 'Sound check. Work' }, now);
@@ -141,11 +161,11 @@ export class CuePlayer {
   #schedule(cue, now) {
     const handle = { wall: cue.wall, nodes: [], timeout: null };
     const delayMs = Math.max(0, cue.wall - now);
-    if (this.settings.beeps && cue.kind !== 'speak' && this.unlocked) {
+    if (this.soundOn && this.settings.beeps && cue.kind !== 'speak' && this.unlocked) {
       const tone = cue.kind === 'start' && cue.phase !== 'work' ? TONES.rest : TONES[cue.kind];
       if (tone) handle.nodes = this.#beep(tone, delayMs / 1000);
     }
-    if (this.settings.voice && cue.text && 'speechSynthesis' in window) {
+    if (this.soundOn && this.settings.voice && cue.text && 'speechSynthesis' in window) {
       handle.timeout = setTimeout(() => this.#speak(cue.text), delayMs);
     }
     return handle;
@@ -172,6 +192,7 @@ export class CuePlayer {
   }
 
   #speak(text) {
+    if (!this.soundOn) return;
     // One announcement at a time: a newer cue replaces an older one still talking.
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);

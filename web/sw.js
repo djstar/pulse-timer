@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION whenever a shell file changes.
-const VERSION = 'workout-v5';
+const VERSION = 'workout-v6';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'engine.js', 'audio.js', 'workout.js', 'wod.json', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
