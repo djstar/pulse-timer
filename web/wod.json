@@ -1,0 +1,39 @@
+{
+  "title": "Strength + fat-burn EMOM",
+  "date": "2026-12-28",
+  "notes": "20 min EMOM. 5 rounds of a 4-minute loop. Optional 6th round makes 24 min. Rest with whatever time is left in the minute.",
+  "timing": {
+    "prepSec": 10,
+    "workSec": 60,
+    "restSec": 0,
+    "coolSec": 0,
+    "loops": 5,
+    "loop": true,
+    "workMode": "timed"
+  },
+  "movements": [
+    {
+      "name": "Goblet squats + squat pulses / high-knee march",
+      "reps": "12 + 20s",
+      "weight": "53 lb",
+      "notes": "or 10/side reverse lunges (35 lb)"
+    },
+    {
+      "name": "Push-ups + mountain climbers",
+      "reps": "12–15 + 20",
+      "notes": ""
+    },
+    {
+      "name": "Brisk single-arm KB rows",
+      "reps": "8/side",
+      "weight": "53 lb",
+      "notes": "braced, switch with no rest"
+    },
+    {
+      "name": "Fast swings",
+      "reps": "15",
+      "weight": "53 lb",
+      "notes": "crisp swings; or 40s brisk farmer march (35+53 lb)"
+    }
+  ]
+}

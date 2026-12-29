@@ -47,10 +47,18 @@ export function compileInterval(cfg) {
   const rounds = toCount(cfg.rounds);
   const cycles = toCount(cfg.cycles);
   const open = cfg.workMode === 'open';
+  const movements = Array.isArray(cfg.movements) ? cfg.movements : null;
   const segments = [];
+  let workIndex = 0;
   const push = (phase, durationMs, round = 0, cycle = 0) => {
     if (durationMs === null || durationMs > 0) {
-      segments.push({ phase, durationMs, round, rounds, cycle, cycles });
+      const seg = { phase, durationMs, round, rounds, cycle, cycles };
+      if (phase === 'work') {
+        seg.workIndex = workIndex;
+        if (movements?.[workIndex]) seg.movement = { ...movements[workIndex] };
+        workIndex++;
+      }
+      segments.push(seg);
     }
   };
   push('prep', toMs(cfg.prepSec));
@@ -75,12 +83,13 @@ export function plannedDuration(segments) {
   return total;
 }
 
-export function startRun(cfg, name, now) {
-  const segments = compileInterval(cfg);
+export function startRun(cfg, name, now, segments) {
+  const segs = segments ?? compileInterval(cfg);
   const run = {
     name,
     cfg: { ...cfg },
-    segments,
+    workout: cfg.workout ?? null,
+    segments: segs,
     index: 0,
     segStart: 0, // run-elapsed ms at which the current segment began
     accumulated: 0,
@@ -90,7 +99,7 @@ export function startRun(cfg, name, now) {
     done: false,
     revision: 0, // bumped by every user command; invalidates scheduled cues
   };
-  return segments.length === 0 ? finish(run, 0, now) : normalize(run, now);
+  return segs.length === 0 ? finish(run, 0, now) : normalize(run, now);
 }
 
 function finish(run, total, now) {
@@ -192,12 +201,82 @@ export function adjustRun(run, now, deltaMs) {
   return normalize(bump(r, { segments }), now);
 }
 
+/**
+ * Keep the session clock and swap in a new plan.
+ * `remap: true` finds the segment that contains the current elapsed time
+ * (used when the workout itself is replaced). Otherwise the current index
+ * and segment start are kept, which is what live movement edits need.
+ */
+export function replaceRunPlan(run, plan, now, { remap = false } = {}) {
+  const r = normalize(run, now);
+  const paused = !r.done && !isRunning(r);
+  const t = r.done ? r.accumulated : elapsedOf(r, now);
+  const segments = plan.segments ?? r.segments;
+  let { index, segStart } = r;
+  if (remap || r.done) {
+    index = 0;
+    segStart = 0;
+    while (index < segments.length) {
+      const d = segments[index].durationMs;
+      if (d == null || t - segStart < d) break;
+      segStart += d;
+      index++;
+    }
+  } else if (index >= segments.length) {
+    index = Math.max(0, segments.length - 1);
+    segStart = Math.min(segStart, t);
+  }
+  const next = {
+    ...r,
+    name: plan.name ?? r.name,
+    cfg: plan.cfg ? { ...plan.cfg } : r.cfg,
+    workout: plan.workout !== undefined ? plan.workout : r.workout,
+    segments,
+    index,
+    segStart,
+    revision: r.revision + 1,
+  };
+  if (index >= segments.length) {
+    return {
+      ...next,
+      index: segments.length,
+      segStart: t,
+      accumulated: t,
+      runningSince: null,
+      done: true,
+      finishedAt: r.finishedAt ?? now,
+    };
+  }
+  const live = {
+    ...next,
+    done: false,
+    finishedAt: null,
+    runningSince: paused || r.done ? null : (r.runningSince ?? now),
+    accumulated: r.done ? t : r.accumulated,
+  };
+  return live;
+}
+
+/** Spoken form of a movement: "12 to 15 push-ups, 53 pounds". */
+export function movementSpeech(movement) {
+  if (!movement?.name) return '';
+  const bits = [String(movement.name).trim()];
+  if (movement.reps) bits.unshift(speakRange(movement.reps));
+  if (movement.weight) bits.push(speakWeight(movement.weight));
+  if (movement.notes) bits.push(speakRange(movement.notes));
+  return bits.filter(Boolean).join(', ');
+}
+
+const speakRange = (s) => String(s).replace(/[–—]/g, ' to ').replace(/\s+/g, ' ').trim();
+const speakWeight = (s) => String(s).replace(/\blb\b/gi, 'pounds').replace(/\bkg\b/gi, 'kilograms').trim();
+
 export function phaseSpeech(seg) {
   switch (seg.phase) {
     case 'work': {
       const set = seg.cycles > 1 && seg.round === 1 ? `Set ${seg.cycle}. ` : '';
       const last = seg.round === seg.rounds && seg.cycle === seg.cycles;
-      return `${set}${last ? 'Last round' : `Round ${seg.round}`}. Work`;
+      const move = movementSpeech(seg.movement);
+      return `${set}${last ? 'Last round' : `Round ${seg.round}`}. ${move || 'Work'}`;
     }
     case 'rest':
       return 'Rest';
