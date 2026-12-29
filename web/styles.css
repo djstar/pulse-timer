@@ -229,6 +229,7 @@ main:focus { outline: none; }
 .run-time { font-size: clamp(5rem, 34vw, 12rem); }
 .run-meta { font-size: 1.35rem; font-weight: 700; }
 .run-sub { font-size: 1.05rem; opacity: .92; }
+.run-move { font-size: clamp(1.25rem, 5.5vw, 1.85rem); font-weight: 800; margin: 0; max-width: 22rem; }
 .run .controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; }
 .run .controls .btn { min-height: 4rem; border-radius: 1.1rem; font-size: 1.05rem; }
 .run .controls .wide { grid-column: 1 / -1; min-height: 4.75rem; font-size: 1.3rem; }
@@ -261,3 +262,27 @@ dialog h2 { margin-top: 0; }
   .sw-time { font-size: clamp(3rem, 22vh, 6rem); }
 }
 .noscript { padding: 2rem; }
+
+.wod-card .wod-title { margin: .25rem 0; }
+.wod-moves { margin: .5rem 0 1rem; padding-left: 1.2rem; }
+.wod-moves li { margin: .25rem 0; }
+.move-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem; margin: .6rem 0; }
+.move-card .field { grid-template-columns: 1fr; }
+.move-card.current { outline: 3px solid var(--accent); }
+.paste-box { min-height: 8rem; padding: .75rem; resize: vertical; }
+
+.live-sheet {
+  position: absolute; inset: 0; z-index: 2;
+  display: flex; flex-direction: column;
+  background: var(--surface); color: var(--text);
+}
+.live-mini {
+  padding: calc(var(--safe-t) + .75rem) 1rem .75rem;
+  background: var(--phase-bg, #1c1c1e); color: var(--phase-fg, #fff);
+  text-align: center;
+}
+.live-mini .digits { font-size: clamp(2.4rem, 12vw, 3.5rem); margin: .35rem 0; }
+.live-body { flex: 1; overflow-y: auto; padding: .75rem 1rem calc(var(--safe-b) + 1rem); }
+.live-sheet .btn, .live-sheet .icon-btn { background: var(--surface-2); color: var(--text); border-color: transparent; }
+.live-sheet .btn.primary { background: var(--accent); color: var(--accent-text); }
+.live-sheet .name-btn { color: var(--text); }

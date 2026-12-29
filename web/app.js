@@ -1,5 +1,6 @@
 import * as E from './engine.js';
 import { CuePlayer } from './audio.js';
+import * as W from './workout.js';
 
 const STORE_KEY = 'workout-timer.v1';
 const CUE_HORIZON_MS = 2500;
@@ -61,7 +62,9 @@ function defaults() {
     stopwatches: [{ ...E.newStopwatch(uid(), 'Stopwatch 1') }],
     timers: [],
     customPresets: [],
-    draft: { presetId: 'tabata', name: 'Tabata', cfg: { ...BUILTIN_PRESETS[0].cfg } },
+    draft: { presetId: 'tabata', name: 'Tabata', cfg: { ...BUILTIN_PRESETS[0].cfg }, workout: null },
+    wod: null,
+    wodStatus: '',
     run: null,
     history: [],
     settings: { voice: true, beeps: true, volume: 0.8, flash: true, wake: true, soundMode: 'always' },
@@ -84,7 +87,7 @@ function load() {
 }
 
 let state = load();
-const ui = { locked: false, settingsOpen: false, swMarks: {} };
+const ui = { locked: false, settingsOpen: false, swMarks: {}, liveEdit: false, liveSlot: 0, pasteOpen: false };
 const player = new CuePlayer();
 player.configure(state.settings);
 
@@ -185,11 +188,48 @@ function presetSummary(cfg) {
   return `${work} / ${fmtSec(cfg.restSec)} × ${cfg.rounds}${cfg.cycles > 1 ? ` × ${cfg.cycles} sets` : ''}`;
 }
 
+function movementFields(m, i, prefix) {
+  return `
+    <div class="move-card" data-slot="${i}">
+      <div class="row spread">
+        <strong>Min ${i + 1}</strong>
+        <button type="button" class="btn small ghost" data-action="${prefix}-del" data-index="${i}" data-key="${prefix}-del-${i}" aria-label="Remove minute ${i + 1}">Remove</button>
+      </div>
+      <div class="field"><label for="${prefix}-name-${i}">Movement</label><input id="${prefix}-name-${i}" class="text-input" data-move="${prefix}" data-index="${i}" data-field="name" data-key="${prefix}-name-${i}" value="${esc(m.name)}" autocomplete="off"></div>
+      <div class="field"><label for="${prefix}-reps-${i}">Reps / target</label><input id="${prefix}-reps-${i}" class="text-input" data-move="${prefix}" data-index="${i}" data-field="reps" data-key="${prefix}-reps-${i}" value="${esc(m.reps)}" autocomplete="off"></div>
+      <div class="field"><label for="${prefix}-weight-${i}">Weight</label><input id="${prefix}-weight-${i}" class="text-input" data-move="${prefix}" data-index="${i}" data-field="weight" data-key="${prefix}-weight-${i}" value="${esc(m.weight)}" autocomplete="off"></div>
+      <div class="field"><label for="${prefix}-notes-${i}">Notes</label><input id="${prefix}-notes-${i}" class="text-input" data-move="${prefix}" data-index="${i}" data-field="notes" data-key="${prefix}-notes-${i}" value="${esc(m.notes)}" autocomplete="off"></div>
+    </div>`;
+}
+
+function workoutBuilder(workout, prefix) {
+  const w = W.normalizeWorkout(workout);
+  return `
+    <div class="card">
+      <div class="field"><label for="${prefix}-title">Title</label><input id="${prefix}-title" class="text-input" data-wo="${prefix}" data-field="title" data-key="${prefix}-title" value="${esc(w.title)}"></div>
+      <div class="field"><label for="${prefix}-notes">Notes</label><input id="${prefix}-notes" class="text-input" data-wo="${prefix}" data-field="notes" data-key="${prefix}-notes" value="${esc(w.notes)}"></div>
+      <div class="field">
+        <label for="${prefix}-loops">Rounds / loops<span class="hint">${w.timing.loop ? `${w.movements.length}-minute loop` : 'Play the list once'}</span></label>
+        <span class="stepper">
+          <button type="button" class="icon-btn" data-action="${prefix}-loops" data-delta="-1" data-key="${prefix}-loops-dec" aria-label="Decrease rounds" ${w.timing.loops <= 1 ? 'disabled' : ''}>${ICON.minus}</button>
+          <input id="${prefix}-loops" type="number" inputmode="numeric" min="1" max="99" value="${w.timing.loops}" data-wo="${prefix}" data-field="loops" data-key="${prefix}-loops">
+          <button type="button" class="icon-btn" data-action="${prefix}-loops" data-delta="1" data-key="${prefix}-loops-inc" aria-label="Increase rounds">${ICON.plus}</button>
+        </span>
+      </div>
+      <label class="switch-row">Repeat movements as a loop <input type="checkbox" data-wo="${prefix}" data-field="loop" data-key="${prefix}-loop" ${w.timing.loop ? 'checked' : ''}></label>
+    </div>
+    <h3 class="section-title">Movements</h3>
+    ${w.movements.map((m, i) => movementFields(m, i, prefix)).join('')}
+    <p><button type="button" class="btn block" data-action="${prefix}-add" data-key="${prefix}-add">${ICON.plus} Add movement</button></p>`;
+}
+
 function viewInterval() {
   const d = state.draft;
   const presets = [...BUILTIN_PRESETS, ...state.customPresets];
-  const segs = E.compileInterval(d.cfg);
+  const compiled = d.workout ? W.compileWorkout(d.workout) : null;
+  const segs = compiled ? compiled.segments : E.compileInterval(d.cfg);
   const total = E.plannedDuration(segs);
+  const wod = state.wod;
   const fields = FIELDS.map((f) => {
     const v = d.cfg[f.key];
     const isWork = f.key === 'workSec';
@@ -215,12 +255,49 @@ function viewInterval() {
       </div>` : ''}`;
   }).join('');
   const isCustom = state.customPresets.some((p) => p.id === d.presetId);
+  const wodMoves = wod ? wod.movements.map((m, i) => `<li><strong>Min ${i + 1}:</strong> ${esc(W.movementLabel(m))}</li>`).join('') : '';
   return `
+    <section class="card wod-card" aria-labelledby="wod-h">
+      <h2 class="section-title" id="wod-h" style="margin-top:0">Workout of the Day</h2>
+      ${wod ? `
+        <p class="wod-title"><strong>${esc(wod.title)}</strong>${wod.date ? ` <span class="muted">${esc(wod.date)}</span>` : ''}</p>
+        <p class="muted">${esc(W.workoutSummary(wod))}</p>
+        ${wod.notes ? `<p>${esc(wod.notes)}</p>` : ''}
+        <ol class="wod-moves">${wodMoves}</ol>
+        <div class="row">
+          <button type="button" class="btn primary" data-action="wod-start" data-key="wod-start">${ICON.play} Start WOD</button>
+          <button type="button" class="btn" data-action="wod-load" data-key="wod-load">Load into editor</button>
+          <button type="button" class="btn ghost" data-action="wod-refresh" data-key="wod-refresh">Refresh</button>
+        </div>` : `<p class="muted">${esc(state.wodStatus || 'Loading Workout of the Day…')}</p>
+        <p><button type="button" class="btn" data-action="wod-refresh" data-key="wod-refresh">Retry</button></p>`}
+    </section>
+    <h2 class="section-title" id="custom-h">Custom workout</h2>
+    <div class="row">
+      <button type="button" class="btn" data-action="custom-new" data-key="custom-new">${ICON.plus} New EMOM</button>
+      <button type="button" class="btn" data-action="custom-paste-toggle" data-key="custom-paste-toggle">Paste / import</button>
+      ${d.workout ? `<button type="button" class="btn" data-action="custom-share" data-key="custom-share">Copy share link</button>` : ''}
+    </div>
+    ${ui.pasteOpen ? `
+      <form class="card" data-form="workout-paste" style="margin-top:.75rem">
+        <label for="paste-box"><strong>Paste EMOM lines or JSON</strong><span class="hint">Example: Min 1: 12-15 push-ups</span></label>
+        <textarea id="paste-box" class="text-input paste-box" name="paste" rows="6" data-key="paste-box" placeholder="Min 1: 12-15 push-ups"></textarea>
+        <p><button class="btn primary block" type="submit" data-key="paste-load">Load pasted workout</button></p>
+      </form>` : ''}
+    ${d.workout ? `
+      <h2 class="section-title">${esc(d.workout.title)}</h2>
+      ${workoutBuilder(d.workout, 'draft')}
+      <p class="summary" aria-live="polite">${esc(W.workoutSummary(d.workout))} · Total ${total == null ? 'open' : E.fmtCount(total)}</p>
+      <p><button type="button" class="btn primary block" data-action="run-start" data-key="run-start" style="min-height:3.75rem;font-size:1.2rem">${ICON.play} Start ${esc(d.workout.title)}</button></p>
+      <div class="row">
+        <button type="button" class="btn" data-action="preset-save" data-key="preset-save">Save as preset</button>
+        <button type="button" class="btn ghost" data-action="custom-clear" data-key="custom-clear">Back to interval presets</button>
+      </div>
+    ` : `
     <h2 class="section-title" id="presets-h">Presets</h2>
     <div class="preset-list" role="group" aria-labelledby="presets-h">
       ${presets.map((p) => `
         <button type="button" class="preset" data-action="preset" data-id="${p.id}" data-key="pr-${p.id}" aria-pressed="${d.presetId === p.id}">
-          <strong>${esc(p.name)}</strong><span>${presetSummary(p.cfg)}</span>
+          <strong>${esc(p.name)}</strong><span>${p.workout ? esc(W.workoutSummary(p.workout)) : presetSummary(p.cfg)}</span>
         </button>`).join('')}
     </div>
     <h2 class="section-title">${esc(d.name)}</h2>
@@ -230,7 +307,8 @@ function viewInterval() {
     <div class="row">
       <button type="button" class="btn" data-action="preset-save" data-key="preset-save">Save as preset</button>
       ${isCustom ? `<button type="button" class="btn ghost" data-action="preset-delete" data-key="preset-delete">${ICON.trash} Delete preset</button>` : ''}
-    </div>`;
+    </div>`}
+  `;
 }
 
 function viewTimers() {
@@ -333,21 +411,28 @@ function renderRun() {
     const meta = s.round
       ? `Round ${s.round} of ${s.rounds}${s.cycles > 1 ? ` · Set ${s.cycle} of ${s.cycles}` : ''}`
       : s.phase === 'setrest' ? `Set ${s.cycle} of ${s.cycles} done` : '';
-    const next = v.next ? `Next: ${E.PHASES[v.next.phase].label}${v.next.durationMs != null ? ` ${E.fmtCount(v.next.durationMs)}` : ''}` : 'Last interval';
+    const moves = W.currentAndNextMovement(v);
+    const nextPhase = v.next ? `Next: ${E.PHASES[v.next.phase].label}${v.next.durationMs != null ? ` ${E.fmtCount(v.next.durationMs)}` : ''}` : 'Last interval';
+    const nextMove = moves.next ? `Up next: ${W.movementLabel(moves.next)}` : '';
+    const currentMove = moves.current ? W.movementLabel(moves.current) : (s.phase !== 'work' && moves.next ? W.movementLabel(moves.next) : '');
     el.innerHTML = `
       <div class="top">
         <span class="run-sub">${esc(v.run.name)}${v.paused ? ' · <strong>Paused</strong>' : ''}</span>
-        <button type="button" class="btn small" data-action="run-end" data-key="run-end">End</button>
+        <span class="row">
+          ${ui.locked ? '' : `<button type="button" class="btn small" data-action="run-edit" data-key="run-edit">Edit</button>`}
+          <button type="button" class="btn small" data-action="run-end" data-key="run-end">End</button>
+        </span>
       </div>
       <button type="button" class="btn primary" data-action="sound-enable" data-live="run-sound" hidden style="margin-top:.5rem">Tap to turn on sound</button>
       <div class="center">
         <h2 class="phase-name" id="phase-h" tabindex="-1">${ICON[s.phase]} ${E.PHASES[s.phase].short}</h2>
+        ${currentMove ? `<p class="run-move" data-live="run-move">${esc(currentMove)}</p>` : ''}
         <div class="digits run-time" role="timer" data-live="run-time"></div>
         ${open ? '<p class="run-sub">Counting up. Tap Done when you finish the set.</p>' : ''}
         ${meta ? `<p class="run-meta">${meta}</p>` : ''}
         ${open ? '' : '<div class="progress" aria-hidden="true"><div data-live="run-progress"></div></div>'}
         <p class="run-sub" data-live="run-total"></p>
-        <p class="run-sub">${next}</p>
+        ${nextMove ? `<p class="run-sub">${esc(nextMove)}</p>` : `<p class="run-sub">${nextPhase}</p>`}
       </div>
       <div class="controls">
         ${open ? `<button type="button" class="btn primary wide" data-action="run-skip" data-key="run-done">${ICON.check} Done with set</button>` : ''}
@@ -357,12 +442,59 @@ function renderRun() {
         <button type="button" class="btn" data-action="run-adjust" data-delta="-10000" data-key="run-minus" aria-label="Subtract 10 seconds" ${open ? 'disabled' : ''}>−10 s</button>
         <button type="button" class="btn unlock" data-action="run-lock" data-key="run-lock" aria-pressed="${ui.locked}">${ICON.lock} ${ui.locked ? 'Unlock' : 'Lock'}</button>
         <button type="button" class="btn" data-action="run-adjust" data-delta="10000" data-key="run-plus" aria-label="Add 10 seconds" ${open ? 'disabled' : ''}>+10 s</button>
-      </div>`;
+      </div>
+      ${ui.liveEdit && !ui.locked ? liveEditorHtml(v) : ''}`;
   }
-  if (isNew) $('#phase-h', el)?.focus({ preventScroll: true });
+  if (ui.liveEdit && !ui.locked) $('#live-h', el)?.focus({ preventScroll: true });
+  else if (isNew) $('#phase-h', el)?.focus({ preventScroll: true });
 }
 
-const renderKey = (v) => `${v.run.index}:${v.done}:${v.paused}:${v.run.revision}`;
+const renderKey = (v) => `${v.run.index}:${v.done}:${v.paused}:${v.run.revision}:${ui.liveEdit ? 1 : 0}:${ui.locked ? 1 : 0}`;
+
+function liveEditorHtml(v) {
+  const works = W.workSegments(v.run);
+  const loops = v.run.workout?.timing?.loops ?? v.run.cfg?.rounds ?? 1;
+  const slots = works.map((s, i) => {
+    const current = v.seg?.phase === 'work' && v.seg.workIndex === i;
+    const m = s.movement ?? { ...W.emptyMovement(), name: `Round ${s.round}` };
+    return `
+      <article class="move-card ${current ? 'current' : ''}" ${current ? 'aria-current="true"' : ''}>
+        <button type="button" class="name-btn" data-action="live-slot" data-index="${i}" data-key="live-slot-${i}" aria-expanded="${ui.liveSlot === i}">
+          Min ${i + 1}${current ? ' · now' : ''} · ${esc(W.movementLabel(m) || 'No movement')}
+        </button>
+        ${ui.liveSlot === i ? `
+          <div class="field"><label for="live-name-${i}">Movement</label><input id="live-name-${i}" class="text-input" data-live-move data-index="${i}" data-field="name" data-key="live-name-${i}" value="${esc(m.name)}"></div>
+          <div class="field"><label for="live-reps-${i}">Reps / target</label><input id="live-reps-${i}" class="text-input" data-live-move data-index="${i}" data-field="reps" data-key="live-reps-${i}" value="${esc(m.reps)}"></div>
+          <div class="field"><label for="live-weight-${i}">Weight</label><input id="live-weight-${i}" class="text-input" data-live-move data-index="${i}" data-field="weight" data-key="live-weight-${i}" value="${esc(m.weight)}"></div>
+          <div class="field"><label for="live-notes-${i}">Notes</label><input id="live-notes-${i}" class="text-input" data-live-move data-index="${i}" data-field="notes" data-key="live-notes-${i}" value="${esc(m.notes)}"></div>
+        ` : ''}
+      </article>`;
+  }).join('');
+  return `
+    <div class="live-sheet" role="dialog" aria-modal="true" aria-labelledby="live-h">
+      <div class="live-mini">
+        <p class="run-sub" id="live-h" tabindex="-1">Edit workout. Clock keeps running</p>
+        <div class="digits" data-live="live-time" role="timer"></div>
+        <p class="run-sub" data-live="live-move"></p>
+      </div>
+      <div class="live-body">
+        <div class="field">
+          <label for="live-loops">Rounds / loops</label>
+          <span class="stepper">
+            <button type="button" class="icon-btn" data-action="live-loops" data-delta="-1" data-key="live-loops-dec" aria-label="Decrease rounds" ${loops <= 1 ? 'disabled' : ''}>${ICON.minus}</button>
+            <input id="live-loops" type="number" min="1" max="99" value="${loops}" data-key="live-loops" data-live-loops>
+            <button type="button" class="icon-btn" data-action="live-loops" data-delta="1" data-key="live-loops-inc" aria-label="Increase rounds">${ICON.plus}</button>
+          </span>
+        </div>
+        <div class="row">
+          <button type="button" class="btn" data-action="live-wod" data-key="live-wod">Load WOD</button>
+          <button type="button" class="btn" data-action="live-paste" data-key="live-paste">Paste workout</button>
+        </div>
+        ${slots}
+        <p><button type="button" class="btn primary block" data-action="live-close" data-key="live-close">Done editing</button></p>
+      </div>
+    </div>`;
+}
 
 // ---------------------------------------------------------------- per-frame updates
 
@@ -421,6 +553,11 @@ function frame(skipTransitions = false) {
       const bar = $('[data-live="run-progress"]');
       if (bar) bar.style.width = `${Math.min(100, (v.segElapsed / v.seg.durationMs) * 100)}%`;
       setText('[data-live="run-total"]', `Elapsed ${E.fmtCount(v.elapsed)}${v.remainingTotal != null ? ` · Left ${E.fmtCount(v.remainingTotal)}` : ''}`);
+      if (ui.liveEdit) {
+        setText('[data-live="live-time"]', E.fmtCount(open ? v.segElapsed : v.segRemaining));
+        const moves = W.currentAndNextMovement(v);
+        setText('[data-live="live-move"]', W.movementLabel(moves.current || moves.next) || E.PHASES[v.seg.phase].label);
+      }
     }
   }
 
@@ -435,13 +572,15 @@ function onPhaseChange(prev, next) {
   if (v.done) {
     const works = next.segments.filter((s) => s.phase === 'work').length;
     announce(`${next.name} complete`);
+    ui.liveEdit = false;
     commit((s) => ({
       ...s,
       run: next,
-      history: addHistory(s.history, { kind: 'interval', name: next.name, at: next.startedAt, durationMs: v.elapsed, detail: `Completed · ${works} work intervals` }),
+      history: addHistory(s.history, { kind: 'interval', name: next.name, at: next.startedAt, durationMs: v.elapsed, detail: W.historyDetail(next, { completed: true, worksDone: works }) }),
     }));
   } else {
-    if (!state.settings.voice) announce(`${E.PHASES[v.seg.phase].label}${v.seg.round ? `, round ${v.seg.round} of ${v.seg.rounds}` : ''}`);
+    const move = v.seg.movement ? W.movementLabel(v.seg.movement) : '';
+    if (!state.settings.voice) announce(`${E.PHASES[v.seg.phase].label}${v.seg.round ? `, round ${v.seg.round} of ${v.seg.rounds}` : ''}${move ? `, ${move}` : ''}`);
     commit((s) => ({ ...s, run: next }));
   }
   flash();
@@ -562,15 +701,18 @@ const actions = {
 
   preset: (id) => {
     const p = [...BUILTIN_PRESETS, ...state.customPresets].find((x) => x.id === id);
-    commit((s) => ({ ...s, draft: { presetId: p.id, name: p.name, cfg: { ...p.cfg } } }));
+    if (p.workout) return loadWorkoutDraft(p.workout, p.id);
+    commit((s) => ({ ...s, draft: { presetId: p.id, name: p.name, cfg: { ...p.cfg }, workout: null } }));
   },
   step: (_, el) => commit((s) => setDraftField(s, el.dataset.field, s.draft.cfg[el.dataset.field] + Number(el.dataset.delta))),
   workmode: (_, el) => commit((s) => ({ ...s, draft: { ...s.draft, presetId: null, name: 'Custom', cfg: { ...s.draft.cfg, workMode: el.dataset.mode } } })),
   'preset-save': () => {
     const name = prompt('Preset name', state.draft.name === 'Custom' ? '' : `${state.draft.name} (copy)`)?.trim();
     if (!name) return;
-    const p = { id: `c-${uid()}`, name: name.slice(0, 40), cfg: { ...state.draft.cfg } };
-    commit((s) => ({ ...s, customPresets: [...s.customPresets, p], draft: { presetId: p.id, name: p.name, cfg: { ...p.cfg } } }));
+    const workout = state.draft.workout ? W.cloneWorkout(state.draft.workout) : null;
+    const cfg = workout ? W.workoutToCfg(workout) : { ...state.draft.cfg };
+    const p = { id: `c-${uid()}`, name: name.slice(0, 40), cfg, workout };
+    commit((s) => ({ ...s, customPresets: [...s.customPresets, p], draft: { presetId: p.id, name: p.name, cfg: { ...p.cfg }, workout } }));
     announce(`Saved preset ${p.name}`);
   },
   'preset-delete': () => {
@@ -581,7 +723,8 @@ const actions = {
 
   'run-start': () => {
     ui.locked = false;
-    commit((s) => ({ ...s, run: E.startRun(s.draft.cfg, s.draft.name, Date.now()) }));
+    ui.liveEdit = false;
+    commit((s) => ({ ...s, run: startDraftRun(s, Date.now()) }));
   },
   'run-toggle': () => commit((s) => ({ ...s, run: s.run.runningSince != null ? E.pauseRun(s.run, Date.now()) : E.resumeRun(s.run, Date.now()) })),
   'run-skip': () => commit((s) => ({ ...s, run: E.skipRun(s.run, Date.now()) })),
@@ -589,6 +732,7 @@ const actions = {
   'run-adjust': (_, el) => commit((s) => ({ ...s, run: E.adjustRun(s.run, Date.now(), Number(el.dataset.delta)) })),
   'run-lock': () => {
     ui.locked = !ui.locked;
+    if (ui.locked) ui.liveEdit = false;
     announce(ui.locked ? 'Controls locked' : 'Controls unlocked');
     renderRun();
     $('[data-key="run-lock"]')?.focus();
@@ -599,12 +743,12 @@ const actions = {
     commit((s) => {
       const v = E.runView(s.run, now);
       const works = s.run.segments.filter((x, k) => x.phase === 'work' && k < v.run.index).length;
-      return { ...s, run: null, history: addHistory(s.history, { kind: 'interval', name: s.run.name, at: s.run.startedAt, durationMs: v.elapsed, detail: `Ended early · ${works} work intervals done` }) };
+      return { ...s, run: null, history: addHistory(s.history, { kind: 'interval', name: s.run.name, at: s.run.startedAt, durationMs: v.elapsed, detail: W.historyDetail(s.run, { completed: false, worksDone: works }) }) };
     });
     player.cancelAll();
     $('[data-key="run-start"]')?.focus();
   },
-  'run-again': () => commit((s) => ({ ...s, run: E.startRun(s.run.cfg, s.run.name, Date.now()) })),
+  'run-again': () => commit((s) => ({ ...s, run: E.startRun({ ...s.run.cfg, workout: s.run.workout }, s.run.name, Date.now(), s.run.segments) })),
   'run-close': () => {
     commit((s) => ({ ...s, run: null }));
     $('[data-key="run-start"]')?.focus();
@@ -637,7 +781,135 @@ const actions = {
     syncCues();
     announce('Sound on');
   },
+
+  'wod-refresh': () => refreshWod(true),
+  'wod-load': () => { if (state.wod) loadWorkoutDraft(state.wod, 'wod'); },
+  'wod-start': () => {
+    if (!state.wod) return;
+    loadWorkoutDraft(state.wod, 'wod');
+    actions['run-start']();
+  },
+  'custom-new': () => loadWorkoutDraft({
+    title: 'Custom EMOM',
+    timing: { prepSec: 10, workSec: 60, restSec: 0, loops: 5, loop: true },
+    movements: [{ name: 'Movement 1' }, { name: 'Movement 2' }, { name: 'Movement 3' }, { name: 'Movement 4' }],
+  }),
+  'custom-clear': () => commit((s) => ({ ...s, draft: { presetId: 'tabata', name: 'Tabata', cfg: { ...BUILTIN_PRESETS[0].cfg }, workout: null } })),
+  'custom-paste-toggle': () => { ui.pasteOpen = !ui.pasteOpen; render(); },
+  'custom-share': async () => {
+    if (!state.draft.workout) return;
+    const url = W.workoutShareUrl(state.draft.workout, location.href);
+    try {
+      await navigator.clipboard.writeText(url);
+      announce('Share link copied');
+    } catch {
+      prompt('Copy this workout link', url);
+    }
+  },
+  'draft-add': () => updateDraftWorkout((w) => ({ ...w, movements: [...w.movements, W.emptyMovement()] })),
+  'draft-del': (_, el) => updateDraftWorkout((w) => ({ ...w, movements: w.movements.filter((_, i) => i !== Number(el.dataset.index)) })),
+  'draft-loops': (_, el) => updateDraftWorkout((w) => ({ ...w, timing: { ...w.timing, loops: w.timing.loops + Number(el.dataset.delta) } })),
+
+  'run-edit': () => {
+    if (ui.locked || !state.run || state.run.done) return;
+    ui.liveEdit = true;
+    const v = E.runView(state.run, Date.now());
+    ui.liveSlot = v.seg?.phase === 'work' ? (v.seg.workIndex ?? 0) : 0;
+    renderRun();
+    announce('Workout editor open. The clock is still running');
+  },
+  'live-close': () => {
+    ui.liveEdit = false;
+    renderRun();
+    $('[data-key="run-edit"]')?.focus();
+  },
+  'live-slot': (_, el) => {
+    ui.liveSlot = Number(el.dataset.index);
+    renderRun();
+    $(`[data-key="live-name-${ui.liveSlot}"]`)?.focus();
+  },
+  'live-loops': (_, el) => {
+    const next = (state.run.workout?.timing?.loops ?? state.run.cfg.rounds ?? 1) + Number(el.dataset.delta);
+    commit((s) => ({ ...s, run: W.setRunLoops(s.run, next, Date.now()) }));
+    announce(`Rounds set to ${state.run.workout?.timing?.loops ?? state.run.cfg.rounds}`);
+  },
+  'live-wod': async () => {
+    await refreshWod(false);
+    if (!state.wod || !state.run) return;
+    commit((s) => ({ ...s, run: W.swapRunWorkout(s.run, state.wod, Date.now()) }));
+    announce(`Loaded ${state.wod.title}. Clock kept running`);
+  },
+  'live-paste': () => {
+    const text = prompt('Paste EMOM lines or JSON workout');
+    if (!text) return;
+    try {
+      const workout = W.parseWorkout(text);
+      commit((s) => ({ ...s, run: W.swapRunWorkout(s.run, workout, Date.now()) }));
+      announce(`Loaded ${workout.title}. Clock kept running`);
+    } catch (err) {
+      announce(err.message || 'Could not read that workout');
+    }
+  },
 };
+
+function startDraftRun(s, now) {
+  if (s.draft.workout) {
+    const compiled = W.compileWorkout(s.draft.workout);
+    return E.startRun({ ...compiled.cfg, workout: compiled.workout }, compiled.name, now, compiled.segments);
+  }
+  return E.startRun(s.draft.cfg, s.draft.name, now);
+}
+
+function loadWorkoutDraft(workout, presetId = null) {
+  const compiled = W.compileWorkout(workout);
+  commit((s) => ({
+    ...s,
+    tab: 'interval',
+    draft: { presetId, name: compiled.name, cfg: compiled.cfg, workout: compiled.workout },
+  }));
+}
+
+function updateDraftWorkout(mut) {
+  if (!state.draft.workout) return;
+  const workout = W.normalizeWorkout(mut(W.cloneWorkout(state.draft.workout)));
+  const compiled = W.compileWorkout(workout);
+  commit((s) => ({ ...s, draft: { ...s.draft, presetId: null, name: compiled.name, cfg: compiled.cfg, workout: compiled.workout } }));
+}
+
+async function refreshWod(tell) {
+  try {
+    const wod = await W.fetchWod();
+    state = { ...state, wod, wodStatus: '' };
+    save();
+    render();
+    if (tell) announce(`Loaded ${wod.title}`);
+  } catch {
+    if (!state.wod) {
+      state = { ...state, wodStatus: 'Could not load Workout of the Day. Retry when you are online.' };
+      render();
+    } else if (tell) announce('Could not refresh. Showing the last saved Workout of the Day');
+  }
+}
+
+async function applyWorkoutLink() {
+  let link = null;
+  try { link = W.parseWorkoutLink(location.href); } catch { announce('Could not read the workout link'); return; }
+  if (!link) return;
+  if (link.kind === 'wod') {
+    await refreshWod(false);
+    if (state.wod) {
+      if (state.run && !state.run.done) commit((s) => ({ ...s, run: W.swapRunWorkout(s.run, state.wod, Date.now()) }));
+      else loadWorkoutDraft(state.wod, 'wod');
+    }
+    return;
+  }
+  if (state.run && !state.run.done) {
+    commit((s) => ({ ...s, run: W.swapRunWorkout(s.run, link.workout, Date.now()) }));
+    announce(`Loaded ${link.workout.title}. Clock kept running`);
+  } else {
+    loadWorkoutDraft(link.workout);
+  }
+}
 
 function setSwEvery(id, value) {
   commit((s) => ({ ...s, stopwatches: mapById(s.stopwatches, id, (x) => E.swSetEvery(x, value)) }));
@@ -714,9 +986,48 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.matches('#main input[data-field]')) commit((s) => setDraftField(s, t.dataset.field, t.value));
   else if (t.matches('#main input[data-sw-every]')) setSwEvery(t.dataset.swEvery, t.value);
+  else if (t.matches('[data-wo="draft"]')) {
+    const field = t.dataset.field;
+    updateDraftWorkout((w) => {
+      if (field === 'title' || field === 'notes') return { ...w, [field]: t.value };
+      if (field === 'loop') return { ...w, timing: { ...w.timing, loop: t.checked } };
+      if (field === 'loops') return { ...w, timing: { ...w.timing, loops: t.value } };
+      return w;
+    });
+  } else if (t.matches('[data-move="draft"]')) {
+    const i = Number(t.dataset.index);
+    updateDraftWorkout((w) => ({
+      ...w,
+      movements: w.movements.map((m, k) => (k === i ? { ...m, [t.dataset.field]: t.value } : m)),
+    }));
+  } else if (t.matches('[data-live-move]')) {
+    const i = Number(t.dataset.index);
+    commit((s) => ({ ...s, run: W.editRunMovement(s.run, i, { [t.dataset.field]: t.value }, Date.now()) }));
+    announce('Movement updated');
+  } else if (t.matches('[data-live-loops]')) {
+    commit((s) => ({ ...s, run: W.setRunLoops(s.run, t.value, Date.now()) }));
+  }
 });
 
 document.addEventListener('submit', (e) => {
+  const paste = e.target.closest('[data-form="workout-paste"]');
+  if (paste) {
+    e.preventDefault();
+    try {
+      const workout = W.parseWorkout(new FormData(paste).get('paste'));
+      ui.pasteOpen = false;
+      if (state.run && !state.run.done) {
+        commit((s) => ({ ...s, run: W.swapRunWorkout(s.run, workout, Date.now()) }));
+        announce(`Loaded ${workout.title}. Clock kept running`);
+      } else {
+        loadWorkoutDraft(workout);
+        announce(`Loaded ${workout.title}`);
+      }
+    } catch (err) {
+      announce(err.message || 'Could not read that workout');
+    }
+    return;
+  }
   const form = e.target.closest('[data-form="tm-new"]');
   if (!form) return;
   e.preventDefault();
@@ -737,6 +1048,8 @@ document.addEventListener('visibilitychange', () => {
   updateWakeLock();
 });
 
+window.addEventListener('hashchange', () => { applyWorkoutLink(); });
+
 setInterval(syncCues, 250);
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
@@ -745,4 +1058,5 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
 render();
 updateWakeLock();
+refreshWod(false).then(() => applyWorkoutLink());
 requestAnimationFrame(loop);
