@@ -67,8 +67,8 @@ function defaults() {
     wodStatus: '',
     run: null,
     history: [],
-    settings: { voice: true, beeps: true, volume: 0.8, flash: true, wake: true, soundMode: 'always' },
-    settingsRev: 2,
+    settings: { sound: true, voice: true, beeps: true, volume: 0.8, flash: true, wake: true, soundMode: 'always' },
+    settingsRev: 3,
   };
 }
 
@@ -80,7 +80,8 @@ function load() {
       const settings = { ...base.settings, ...saved.settings };
       // Rev 2: cues default to audible on silent. Earlier saves stored the old 'mix' default.
       if ((saved.settingsRev ?? 1) < 2) settings.soundMode = 'always';
-      return { ...base, ...saved, settings, settingsRev: 2 };
+      if (settings.sound == null) settings.sound = !!(settings.beeps || settings.voice);
+      return { ...base, ...saved, settings, settingsRev: 3 };
     }
   } catch { /* storage blocked or corrupt: start fresh */ }
   return base;
@@ -128,6 +129,13 @@ function render() {
   });
   $('#view-title').textContent = TAB_TITLES[state.tab];
   document.title = `${TAB_TITLES[state.tab]} · Workout Timer`;
+  const soundBtn = $('#sound-btn');
+  const soundOn = player.soundOn;
+  soundBtn.setAttribute('aria-pressed', String(soundOn));
+  soundBtn.setAttribute('aria-label', soundOn ? 'Sound on' : 'Sound off');
+  soundBtn.innerHTML = soundOn
+    ? '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a3.5 3.5 0 0 0-1.8-3.1v6.2A3.5 3.5 0 0 0 16.5 12zM14 4.2v2.1a6 6 0 0 1 0 11.4v2.1a8 8 0 0 0 0-15.6z"/></svg>'
+    : '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zm12.7 3 2.1-2.1-1.4-1.4L15.3 10.6 13.2 8.5l-1.4 1.4 2.1 2.1-2.1 2.1 1.4 1.4 2.1-2.1 2.1 2.1 1.4-1.4z"/></svg>';
 
   const main = $('#main');
   main.innerHTML = { stopwatch: viewStopwatch, interval: viewInterval, timers: viewTimers, history: viewHistory }[state.tab]();
@@ -561,7 +569,7 @@ function frame(skipTransitions = false) {
     }
   }
 
-  const needsSound = hasLiveCues() && !player.unlocked && (state.settings.beeps || state.settings.voice);
+  const needsSound = hasLiveCues() && !player.unlocked && player.soundOn;
   $('#sound-banner').hidden = !needsSound || !!state.run;
   const runSound = $('[data-live="run-sound"]');
   if (runSound) runSound.hidden = !needsSound;
@@ -917,6 +925,22 @@ function setSwEvery(id, value) {
   announce(m ? `Sound every ${m === 1 ? 'minute' : `${m} minutes`}` : 'Interval sound off');
 }
 
+function toggleSound() {
+  const next = !player.soundOn;
+  const settings = { ...state.settings, sound: next };
+  if (next && !settings.beeps && !settings.voice) {
+    settings.beeps = true;
+    settings.voice = true;
+  }
+  state = { ...state, settings };
+  player.configure(settings);
+  if (next) player.unlock();
+  else player.cancelAll();
+  save();
+  render();
+  announce(next ? 'Sound on' : 'Sound off');
+}
+
 function addTimer(name, durationMs) {
   const tm = E.tmToggle(E.newTimer(uid(), name, durationMs), Date.now());
   commit((s) => ({ ...s, timers: [...s.timers, tm] }));
@@ -933,6 +957,7 @@ function openSettings() {
     <div class="dlg-body">
       <div class="row spread"><h2 id="settings-h">Settings</h2><button type="button" class="btn small" data-close>Done</button></div>
       <div class="card">
+        <label class="switch-row">Sound <input type="checkbox" name="sound" ${st.sound !== false ? 'checked' : ''}></label>
         <label class="switch-row">Spoken cues <input type="checkbox" name="voice" ${st.voice ? 'checked' : ''}></label>
         <label class="switch-row">Beeps <input type="checkbox" name="beeps" ${st.beeps ? 'checked' : ''}></label>
         <label class="switch-row">Volume <input type="range" name="volume" min="0.1" max="1" step="0.1" value="${st.volume}"></label>
@@ -951,9 +976,17 @@ function openSettings() {
   dlg.addEventListener('change', (e) => {
     const t = e.target;
     const value = t.type === 'checkbox' ? t.checked : t.type === 'range' ? Number(t.value) : t.value;
-    state = { ...state, settings: { ...state.settings, [t.name]: value } };
+    const settings = { ...state.settings, [t.name]: value };
+    if (t.name === 'sound' && value && !settings.beeps && !settings.voice) {
+      settings.beeps = true;
+      settings.voice = true;
+    }
+    state = { ...state, settings };
     player.configure(state.settings);
+    if (player.soundOn) player.unlock();
+    else player.cancelAll();
     save();
+    render();
     updateWakeLock();
   });
   dlg.addEventListener('click', (e) => {
@@ -970,7 +1003,8 @@ function openSettings() {
 // ---------------------------------------------------------------- wiring
 
 document.addEventListener('click', (e) => {
-  player.unlock(); // every tap is a chance to satisfy iOS's gesture rule
+  if (e.target.closest('#sound-btn')) return toggleSound();
+  if (player.soundOn) player.unlock(); // every tap is a chance to satisfy iOS's gesture rule
   const tab = e.target.closest('[data-tab]');
   if (tab) {
     commit((s) => ({ ...s, tab: tab.dataset.tab }));
